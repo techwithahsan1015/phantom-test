@@ -46,8 +46,15 @@ data class VirtualTarget(
         const val MAX_HP = 100
         const val MAX_SHIELD = 50
         const val DAMAGE_PER_HIT = 20
+        const val HEADSHOT_DAMAGE_PER_HIT = 50
     }
 }
+
+data class TargetHitResult(
+    val target: VirtualTarget,
+    val isHeadshot: Boolean,
+    val damage: Int
+)
 
 data class ProjectileTracer(
     val id: Long,
@@ -200,16 +207,33 @@ object ArBattleEngine {
         reticleX: Float,
         reticleY: Float,
         aimDownSights: Boolean
-    ): VirtualTarget? {
+    ): VirtualTarget? = findTargetHit(targets, reticleX, reticleY, aimDownSights)?.target
+
+    /**
+     * Checks head zone (top 32% of target silhouette -> 50 dmg headshot)
+     * vs body zone (lower portion -> 20 dmg body hit).
+     */
+    fun findTargetHit(
+        targets: List<VirtualTarget>,
+        reticleX: Float,
+        reticleY: Float,
+        aimDownSights: Boolean
+    ): TargetHitResult? {
         val radius = if (aimDownSights) {
             BattleHudState.RETICLE_HIT_RADIUS_ADS
         } else {
             BattleHudState.RETICLE_HIT_RADIUS_HIP
         }
-        return targets
+        val target = targets
             .filter { !it.eliminated }
             .minByOrNull { hypot(it.normX - reticleX, it.normY - reticleY) }
             ?.takeIf { hypot(it.normX - reticleX, it.normY - reticleY) <= radius }
+            ?: return null
+
+        val isHeadshot = reticleY <= target.normY - 0.025f &&
+            kotlin.math.abs(reticleX - target.normX) <= radius * 0.65f
+        val damage = if (isHeadshot) VirtualTarget.HEADSHOT_DAMAGE_PER_HIT else VirtualTarget.DAMAGE_PER_HIT
+        return TargetHitResult(target = target, isHeadshot = isHeadshot, damage = damage)
     }
 
     /**

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.util.Log
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -23,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.AbyssVoid
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.NeonCyan
+import java.util.concurrent.Executors
 
 /**
  * Reusable live CameraX viewfinder. Falls back gracefully to a futuristic
@@ -33,6 +36,8 @@ import com.example.ui.theme.NeonCyan
 fun ArCameraViewport(
     cameraEnabled: Boolean,
     overlayIntensity: Float = 0.85f,
+    visionAnalyzer: ImageAnalysis.Analyzer? = null,
+    onViewportSizeChanged: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (cameraEnabled) {
@@ -44,8 +49,9 @@ fun ArCameraViewport(
                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             }
         }
+        val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
 
-        DisposableEffect(lifecycleOwner) {
+        DisposableEffect(lifecycleOwner, visionAnalyzer) {
             var provider: ProcessCameraProvider? = null
             val future = ProcessCameraProvider.getInstance(context)
             future.addListener({
@@ -56,11 +62,24 @@ fun ArCameraViewport(
                         it.surfaceProvider = previewView.surfaceProvider
                     }
                     camProvider.unbindAll()
-                    camProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        preview
-                    )
+                    if (visionAnalyzer != null) {
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                            .also { it.setAnalyzer(analyzerExecutor, visionAnalyzer) }
+                        camProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            preview,
+                            analysis
+                        )
+                    } else {
+                        camProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            preview
+                        )
+                    }
                 } catch (e: Exception) {
                     Log.w("ArCamera", "CameraX preview unavailable: ${e.message}")
                 }
@@ -74,7 +93,11 @@ fun ArCameraViewport(
             }
         }
 
-        Box(modifier = modifier) {
+        DisposableEffect(Unit) {
+            onDispose { analyzerExecutor.shutdown() }
+        }
+
+        Box(modifier = modifier.onSizeChanged { onViewportSizeChanged(it.width, it.height) }) {
             AndroidView(
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize()

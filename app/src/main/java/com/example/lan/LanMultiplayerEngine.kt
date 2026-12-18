@@ -102,7 +102,9 @@ data class LanRoomSnapshot(
 data class LanDamageNotice(
     val seq: Long,
     val fromCallsign: String,
-    val eliminated: Boolean
+    val eliminated: Boolean,
+    val damage: Int = VirtualTarget.DAMAGE_PER_HIT,
+    val isHeadshot: Boolean = false
 )
 
 object LanNetworkUtils {
@@ -412,7 +414,8 @@ class LanMultiplayerEngine(private val context: Context) {
                         }
                         "HIT" -> {
                             val targetId = msg.optString("targetId")
-                            applyAuthoritativeHit(shooterId = pid, targetId = targetId)
+                            val isHeadshot = msg.optBoolean("headshot", false)
+                            applyAuthoritativeHit(shooterId = pid, targetId = targetId, isHeadshot = isHeadshot)
                         }
                         "LEAVE" -> break
                     }
@@ -439,7 +442,7 @@ class LanMultiplayerEngine(private val context: Context) {
             }
         }
 
-    private fun applyAuthoritativeHit(shooterId: String, targetId: String) {
+    private fun applyAuthoritativeHit(shooterId: String, targetId: String, isHeadshot: Boolean = false) {
         synchronized(stateLock) {
             val snap = _roomState.value ?: return
             if (snap.status != "PLAYING") return
@@ -448,10 +451,11 @@ class LanMultiplayerEngine(private val context: Context) {
             val target = hostPlayers[targetId] ?: return
             if (target.hp <= 0) return
 
+            val damage = if (isHeadshot) VirtualTarget.HEADSHOT_DAMAGE_PER_HIT else VirtualTarget.DAMAGE_PER_HIT
             val (newHp, newShield) = ArBattleEngine.applyDamage(
                 hp = target.hp,
                 shield = target.shield,
-                damage = VirtualTarget.DAMAGE_PER_HIT
+                damage = damage
             )
             val eliminated = newHp <= 0
             hostPlayers[targetId] = target.copy(
@@ -460,18 +464,19 @@ class LanMultiplayerEngine(private val context: Context) {
                 deaths = target.deaths + if (eliminated) 1 else 0
             )
             hostPlayers[shooterId] = shooter.copy(
-                score = shooter.score + if (eliminated) 120 else 20,
+                score = shooter.score + if (eliminated) 120 else damage,
                 eliminations = shooter.eliminations + if (eliminated) 1 else 0
             )
 
             // Notify target (either host locally or client via TCP)
-            val noticeText = if (eliminated) {
-                "${shooter.callsign} eliminated ${target.callsign}!"
-            } else {
-                "${shooter.callsign} hit ${target.callsign} (-20)"
+            val noticeText = when {
+                eliminated && isHeadshot -> "HEADSHOT! ${shooter.callsign} eliminated ${target.callsign}!"
+                eliminated -> "${shooter.callsign} eliminated ${target.callsign}!"
+                isHeadshot -> "HEADSHOT! ${shooter.callsign} hit ${target.callsign} (-$damage)"
+                else -> "${shooter.callsign} hit ${target.callsign} (-$damage)"
             }
             if (targetId == localPlayerId) {
-                _damageNotice.value = LanDamageNotice(++damageSeq, shooter.callsign, eliminated)
+                _damageNotice.value = LanDamageNotice(++damageSeq, shooter.callsign, eliminated, damage, isHeadshot)
             } else {
                 val targetWriter = clientWriters[targetId]
                 if (targetWriter != null) {
@@ -479,6 +484,8 @@ class LanMultiplayerEngine(private val context: Context) {
                         .put("type", "DAMAGE")
                         .put("fromCallsign", shooter.callsign)
                         .put("eliminated", eliminated)
+                        .put("damage", damage)
+                        .put("headshot", isHeadshot)
                         .toString()
                     ensureScope().launch { sendLine(targetWriter, dmgMsg) }
                 }
@@ -782,7 +789,9 @@ class LanMultiplayerEngine(private val context: Context) {
                             _damageNotice.value = LanDamageNotice(
                                 seq = ++damageSeq,
                                 fromCallsign = msg.optString("fromCallsign", "Opponent"),
-                                eliminated = msg.optBoolean("eliminated", false)
+                                eliminated = msg.optBoolean("eliminated", false),
+                                damage = msg.optInt("damage", VirtualTarget.DAMAGE_PER_HIT),
+                                isHeadshot = msg.optBoolean("headshot", false)
                             )
                         }
                     }
@@ -857,12 +866,16 @@ class LanMultiplayerEngine(private val context: Context) {
         }
     }
 
-    fun reportHit(targetId: String) {
+    fun reportHit(targetId: String, isHeadshot: Boolean = false) {
         if (_isHost.value) {
-            applyAuthoritativeHit(shooterId = localPlayerId, targetId = targetId)
+            applyAuthoritativeHit(shooterId = localPlayerId, targetId = targetId, isHeadshot = isHeadshot)
         } else {
             val w = clientWriter ?: return
-            val payload = JSONObject().put("type", "HIT").put("targetId", targetId).toString()
+            val payload = JSONObject()
+                .put("type", "HIT")
+                .put("targetId", targetId)
+                .put("headshot", isHeadshot)
+                .toString()
             ensureScope().launch { sendLine(w, payload) }
         }
     }

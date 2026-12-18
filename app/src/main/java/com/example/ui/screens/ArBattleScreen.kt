@@ -51,6 +51,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,9 +76,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.findActivity
 import com.example.game.BattleHudState
+import com.example.game.DetectedWorldTarget
+import com.example.game.LiveVisionDetector
 import com.example.game.VirtualTarget
+import com.example.game.WorldHitResult
+import com.example.game.WorldHitZone
 import com.example.ui.components.ArCameraViewport
+import com.example.ui.components.PulseBlasterOverlay
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.WorldDetectionOverlay
+import com.example.ui.components.computeBlasterMuzzleNorm
 import com.example.ui.theme.AbyssVoid
 import com.example.ui.theme.AegisTeal
 import com.example.ui.theme.ElectricBlue
@@ -88,6 +98,15 @@ import com.example.ui.theme.OnNeonDark
 import com.example.ui.theme.SteelSlate
 import kotlinx.coroutines.delay
 
+private data class FloatingDamageTag(
+    val id: Long,
+    val normX: Float,
+    val normY: Float,
+    val text: String,
+    val isHeadshot: Boolean,
+    val createdAtMs: Long
+)
+
 @Composable
 fun ArBattleScreen(
     hud: BattleHudState,
@@ -98,7 +117,8 @@ fun ArBattleScreen(
     onToggleAim: () -> Unit,
     onReload: () -> Unit,
     onExitBattle: () -> Unit,
-    onMatchComplete: () -> Unit
+    onMatchComplete: () -> Unit,
+    onWorldHit: (normX: Float, normY: Float, hit: WorldHitResult) -> Unit = { _, _, _ -> }
 ) {
     BackHandler(onBack = onExitBattle)
     val context = LocalContext.current
@@ -106,6 +126,35 @@ fun ArBattleScreen(
     val haptics = LocalHapticFeedback.current
     var reticleX by remember { mutableFloatStateOf(0.5f) }
     var reticleY by remember { mutableFloatStateOf(0.42f) }
+    var gunRecoil by remember { mutableFloatStateOf(0f) }
+    var muzzleFlash by remember { mutableFloatStateOf(0f) }
+    var shotTrigger by remember { mutableIntStateOf(0) }
+    var localTracerSeq by remember { mutableStateOf(0L) }
+    var localImpactPoint by remember { mutableStateOf<Pair<Offset, Long>?>(null) }
+    var localWorldTargets by remember { mutableStateOf<List<DetectedWorldTarget>>(emptyList()) }
+    val damagePopups = remember { mutableStateListOf<FloatingDamageTag>() }
+
+    // Real-time offline ML Kit Pose + Object detector attached to live CameraX stream
+    val visionDetector = remember(hud.cameraActive) {
+        if (hud.cameraActive) {
+            LiveVisionDetector { detected -> localWorldTargets = detected }
+        } else null
+    }
+    DisposableEffect(visionDetector) {
+        onDispose { visionDetector?.close() }
+    }
+
+    // Smoothly decay gun recoil, muzzle flash, and expired floating damage popups (~60 FPS)
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(16L)
+            if (gunRecoil > 0.01f) gunRecoil = (gunRecoil - 0.12f).coerceAtLeast(0f)
+            if (muzzleFlash > 0.01f) muzzleFlash = (muzzleFlash - 0.16f).coerceAtLeast(0f)
+            val now = System.currentTimeMillis()
+            damagePopups.removeAll { now - it.createdAtMs > 900L }
+            localImpactPoint?.let { (_, ts) -> if (now - ts > 240L) localImpactPoint = null }
+        }
+    }
 
     // Restore natural orientation whenever leaving the AR Battle screen
     DisposableEffect(activity) {
@@ -121,16 +170,90 @@ fun ArBattleScreen(
         }
     }
 
+    fun triggerShot(nx: Float, ny: Float) {
+        if (hud.matchFinished) return
+        val now = System.currentTimeMillis()
+        // Trigger immediate blaster recoil + blazing muzzle flash
+        if (!hud.reloading && hud.ammo > 0) {
+            gunRecoil = 1f
+            muzzleFlash = 1f
+            shotTrigger += 1
+            localImpactPoint = Offset(nx, ny) to now
+        }
+
+        // Check real-world camera-detected person/object zones first (HEADSHOT 50 vs BODY 20)
+        val worldHit = if (hud.cameraActive) {
+            LiveVisionDetector.classifyHit(localWorldTargets, nx, ny)
+        } else null
+        if (worldHit != null && !hud.reloading && hud.ammo > 0) {
+            onWorldHit(nx, ny, worldHit)
+            val isHead = worldHit.zone == WorldHitZone.HEAD
+            damagePopups.add(
+                FloatingDamageTag(
+                    id = ++localTracerSeq,
+                    normX = nx,
+                    normY = ny,
+                    text = if (isHead) "HEADSHOT -${worldHit.zone.damage}" else "BODY -${worldHit.zone.damage}",
+                    isHeadshot = isHead,
+                    createdAtMs = now
+                )
+            )
+            if (hapticsEnabled) {
+                haptics.performHapticFeedback(
+                    if (isHead) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
+                )
+            }
+        }
+
+        // Also run normal virtual/LAN target firing logic
+        val virtualHit = onFire(nx, ny)
+        if (virtualHit && worldHit == null) {
+            val isHeadVirtual = hud.targets.any { t ->
+                !t.eliminated && ny <= t.normY - 0.025f &&
+                    kotlin.math.abs(nx - t.normX) <= 0.12f
+            }
+            damagePopups.add(
+                FloatingDamageTag(
+                    id = ++localTracerSeq,
+                    normX = nx,
+                    normY = ny,
+                    text = if (isHeadVirtual) "HEADSHOT -50" else "HIT -20",
+                    isHeadshot = isHeadVirtual,
+                    createdAtMs = now
+                )
+            )
+            if (hapticsEnabled) {
+                haptics.performHapticFeedback(
+                    if (isHeadVirtual) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
+                )
+            }
+        } else if (!virtualHit && worldHit == null && hapticsEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(AbyssVoid)) {
         val isLandscape = maxWidth > maxHeight
-        // 1. Live CameraX Feed or Simulated Tactical AR Arena Grid
+        // 1. Live CameraX Feed + Real-Time On-Device ML Kit Pose/Object Analyzer
         ArCameraViewport(
             cameraEnabled = hud.cameraActive,
             overlayIntensity = overlayIntensity,
+            visionAnalyzer = visionDetector,
+            onViewportSizeChanged = { vw, vh -> visionDetector?.updateViewportSize(vw, vh) },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Interactive Battlefield Canvas (targets, tracers, hit markers, reticle)
+        // 1b. Real-World AR Bounding Boxes, Skeleton Wireframe & HEAD/BODY Hit Zones
+        if (hud.cameraActive && localWorldTargets.isNotEmpty()) {
+            WorldDetectionOverlay(
+                targets = localWorldTargets,
+                reticleX = reticleX,
+                reticleY = reticleY,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // 2. Interactive Battlefield Canvas (targets, blaster-origin tracers, hit markers, reticle)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -151,38 +274,63 @@ fun ArBattleScreen(
                         val ny = (pos.y / h).coerceIn(0.14f, if (isLandscape) 0.78f else 0.72f)
                         reticleX = nx
                         reticleY = ny
-                        val hit = onFire(nx, ny)
-                        if (hapticsEnabled) {
-                            haptics.performHapticFeedback(
-                                if (hit) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
-                            )
-                        }
+                        triggerShot(nx, ny)
                     }
                 }
         ) {
             val nowMs = System.currentTimeMillis()
+            val muzzleNorm = computeBlasterMuzzleNorm(isLandscape, hud.aimDownSights, gunRecoil)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+                val muzzleStart = Offset(muzzleNorm.x * w, muzzleNorm.y * h)
 
-                // Draw virtual projectile tracers from bottom center muzzle to shot point
+                // Draw glowing plasma beams straight from the gun barrel tip to the shot point!
                 hud.tracers.forEach { tracer ->
                     val age = ((nowMs - tracer.createdAtMs).coerceIn(0L, 240L)) / 240f
                     val alpha = (1f - age).coerceIn(0f, 1f)
                     val end = Offset(tracer.targetNormX * w, tracer.targetNormY * h)
-                    val start = Offset(w * 0.5f, h * 0.86f)
-                    val beamColor = if (tracer.hit) NeonCyan else ElectricBlue
+                    val beamOuter = if (tracer.hit) HazardAmber else NeonCyan
                     drawLine(
-                        color = beamColor.copy(alpha = alpha * 0.9f),
-                        start = start,
+                        color = beamOuter.copy(alpha = alpha * 0.48f),
+                        start = muzzleStart,
                         end = end,
-                        strokeWidth = (if (tracer.hit) 4.dp else 2.5.dp).toPx(),
+                        strokeWidth = (if (tracer.hit) 10.dp else 7.dp).toPx(),
                         cap = StrokeCap.Round
                     )
+                    drawLine(
+                        color = IceWhite.copy(alpha = alpha * 0.95f),
+                        start = muzzleStart,
+                        end = end,
+                        strokeWidth = (if (tracer.hit) 3.5.dp else 2.2.dp).toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    // Impact fire burst at destination
                     drawCircle(
                         color = (if (tracer.hit) HazardAmber else NeonCyan).copy(alpha = alpha),
-                        radius = (if (tracer.hit) 14.dp else 6.dp).toPx() * (0.6f + age * 0.8f),
+                        radius = (if (tracer.hit) 20.dp else 9.dp).toPx() * (0.55f + age * 0.9f),
                         center = end
+                    )
+                }
+
+                // Instant muzzle-to-impact laser flash on every shot
+                localImpactPoint?.let { (pt, ts) ->
+                    val age = ((nowMs - ts).coerceIn(0L, 220L)) / 220f
+                    val alpha = (1f - age).coerceIn(0f, 1f)
+                    val end = Offset(pt.x * w, pt.y * h)
+                    drawLine(
+                        color = HazardAmber.copy(alpha = alpha * 0.6f),
+                        start = muzzleStart,
+                        end = end,
+                        strokeWidth = 6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = IceWhite.copy(alpha = alpha),
+                        start = muzzleStart,
+                        end = end,
+                        strokeWidth = 2.5.dp.toPx(),
+                        cap = StrokeCap.Round
                     )
                 }
 
@@ -300,7 +448,63 @@ fun ArBattleScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            // Real-world detected object/person HEAD & BODY labels
+            if (hud.cameraActive) {
+                localWorldTargets.forEach { wt ->
+                    val topY = (wt.headRect?.top ?: wt.bodyRect.top)
+                    val xDp = maxWidth * wt.bodyRect.centerX
+                    val yDp = maxHeight * topY
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = AbyssVoid.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, if (wt.isPerson) EliminationCrimson else AegisTeal),
+                        modifier = Modifier.padding(
+                            start = (xDp - 56.dp).coerceAtLeast(6.dp),
+                            top = (yDp - 24.dp).coerceAtLeast(52.dp)
+                        )
+                    ) {
+                        Text(
+                            text = if (wt.isPerson) "HEAD 50 · BODY 20" else "${wt.label} · TOP 50",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (wt.isPerson) HazardAmber else AegisTeal,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Floating Damage Popups (-50 HEADSHOT / -20 BODY)
+            damagePopups.forEach { pop ->
+                val age = ((nowMs - pop.createdAtMs).coerceIn(0L, 900L)) / 900f
+                val pxDp = (maxWidth * pop.normX - 58.dp).coerceAtLeast(8.dp)
+                val pyDp = (maxHeight * pop.normY - 28.dp - (age * 46f).dp).coerceAtLeast(56.dp)
+                Text(
+                    text = pop.text,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = (if (pop.isHeadshot) HazardAmber else NeonCyan).copy(alpha = (1f - age).coerceIn(0f, 1f)),
+                    modifier = Modifier
+                        .padding(start = pxDp, top = pyDp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AbyssVoid.copy(alpha = 0.72f * (1f - age)))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         }
+
+        // 2b. First-Person Futuristic Sci-Fi Energy Pulse Blaster (with Muzzle Flash & Recoil)
+        PulseBlasterOverlay(
+            isLandscape = isLandscape,
+            aimDownSights = hud.aimDownSights,
+            recoil = gunRecoil,
+            muzzleFlashAlpha = muzzleFlash,
+            ammoFraction = (hud.ammo.toFloat() / hud.maxAmmo.coerceAtLeast(1)).coerceIn(0f, 1f),
+            reloading = hud.reloading,
+            reloadProgress = hud.reloadProgress,
+            shotTrigger = shotTrigger,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // 3. Damage Vignette Flash Overlay
         if (hud.damageFlashAlpha > 0.02f) {
@@ -405,6 +609,9 @@ fun ArBattleScreen(
                 }
                 if (hud.aimDownSights) {
                     StatusBadge(text = "ADS LOCK", color = HazardAmber)
+                }
+                if (hud.cameraActive && localWorldTargets.isNotEmpty()) {
+                    StatusBadge(text = "DETECTED ${localWorldTargets.size}", color = EliminationCrimson)
                 }
             }
 
@@ -614,12 +821,7 @@ fun ArBattleScreen(
                             .size(80.dp)
                             .clip(CircleShape)
                             .clickable(enabled = !hud.matchFinished) {
-                                val hit = onFire(reticleX, reticleY)
-                                if (hapticsEnabled) {
-                                    haptics.performHapticFeedback(
-                                        if (hit) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
-                                    )
-                                }
+                                triggerShot(reticleX, reticleY)
                             }
                             .testTag("fire_button")
                     ) {
@@ -744,12 +946,7 @@ fun ArBattleScreen(
                                 .size(82.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = !hud.matchFinished) {
-                                    val hit = onFire(reticleX, reticleY)
-                                    if (hapticsEnabled) {
-                                        haptics.performHapticFeedback(
-                                            if (hit) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
-                                        )
-                                    }
+                                    triggerShot(reticleX, reticleY)
                                 }
                                 .testTag("fire_button")
                         ) {

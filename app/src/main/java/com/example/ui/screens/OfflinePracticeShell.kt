@@ -23,6 +23,8 @@ import com.example.game.BattleHudState
 import com.example.game.ProjectileTracer
 import com.example.game.SimulatedArenaAnchor
 import com.example.game.VirtualTarget
+import com.example.game.WorldHitResult
+import com.example.game.WorldHitZone
 import com.example.lan.LanMultiplayerEngine
 import com.example.lan.LanNetworkUtils
 import kotlinx.coroutines.delay
@@ -191,10 +193,11 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
             damageFlashAlpha = 1f,
             feedBanner = BattleFeedBanner(
                 id = ++bannerSeq,
-                text = if (notice.eliminated) {
-                    "ELIMINATED BY ${notice.fromCallsign}"
-                } else {
-                    "HIT -20 BY ${notice.fromCallsign}"
+                text = when {
+                    notice.eliminated && notice.isHeadshot -> "HEADSHOT ELIM BY ${notice.fromCallsign} (-${notice.damage})"
+                    notice.eliminated -> "ELIMINATED BY ${notice.fromCallsign}"
+                    notice.isHeadshot -> "HEADSHOT! -${notice.damage} BY ${notice.fromCallsign}"
+                    else -> "HIT -${notice.damage} BY ${notice.fromCallsign}"
                 },
                 isCritical = true,
                 createdAtMs = now
@@ -240,12 +243,13 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
         }
 
         lastShotTimeMs = now
-        val hitTarget = ArBattleEngine.findTargetInCrosshair(
+        val hitResult = ArBattleEngine.findTargetHit(
             targets = current.targets,
             reticleX = normX,
             reticleY = normY,
             aimDownSights = current.aimDownSights
         )
+        val hitTarget = hitResult?.target
         val tracer = ProjectileTracer(
             id = ++tracerSeq,
             targetNormX = normX,
@@ -257,7 +261,7 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
 
         audioEngine.playLaserShot()
 
-        if (hitTarget == null) {
+        if (hitResult == null || hitTarget == null) {
             hud = current.copy(
                 ammo = current.ammo - 1,
                 shotsFired = current.shotsFired + 1,
@@ -267,21 +271,23 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
             return false
         }
 
+        val damage = hitResult.damage
+        val isHeadshot = hitResult.isHeadshot
         val (newHp, newShield) = ArBattleEngine.applyDamage(
             hp = hitTarget.hp,
             shield = hitTarget.shield,
-            damage = VirtualTarget.DAMAGE_PER_HIT
+            damage = damage
         )
         val eliminated = newHp <= 0
-        if (eliminated) {
+        if (eliminated || isHeadshot) {
             audioEngine.playElimination()
         } else {
             audioEngine.playHitConfirm()
         }
 
         if (isLanMatch && hitTarget.isRemotePlayer) {
-            // Send authoritative HIT over LAN socket to the host
-            lanEngine.reportHit(hitTarget.id)
+            // Send authoritative HIT (HEADSHOT 50 vs BODY 20) over LAN socket to the host
+            lanEngine.reportHit(hitTarget.id, isHeadshot = isHeadshot)
         }
 
         val newTargets = current.targets.map { t ->
@@ -300,27 +306,66 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
         val newElims = current.eliminations + if (eliminated) 1 else 0
         val banner = BattleFeedBanner(
             id = ++bannerSeq,
-            text = if (eliminated) "${hitTarget.callsign} ELIMINATED" else "HIT -20 (${hitTarget.callsign})",
-            isCritical = eliminated,
+            text = when {
+                eliminated && isHeadshot -> "HEADSHOT! ${hitTarget.callsign} ELIMINATED"
+                eliminated -> "${hitTarget.callsign} ELIMINATED"
+                isHeadshot -> "HEADSHOT -$damage (${hitTarget.callsign})"
+                else -> "BODY HIT -$damage (${hitTarget.callsign})"
+            },
+            isCritical = eliminated || isHeadshot,
             createdAtMs = now
         )
         hud = current.copy(
             ammo = current.ammo - 1,
             shotsFired = current.shotsFired + 1,
             shotsHit = current.shotsHit + 1,
-            damageDealt = current.damageDealt + VirtualTarget.DAMAGE_PER_HIT,
+            damageDealt = current.damageDealt + damage,
             eliminations = newElims,
             targets = newTargets,
             tracers = updatedTracers,
             cooldownFraction = 1f,
             hitMarkerAlpha = 1f,
-            hitMarkerWasElimination = eliminated,
+            hitMarkerWasElimination = eliminated || isHeadshot,
             feedBanner = banner
         )
         if (!isLanMatch && newElims >= current.targetGoal) {
             finishMatch("VICTORY")
         }
         return true
+    }
+
+    fun handleWorldObjectHit(normX: Float, normY: Float, hit: WorldHitResult) {
+        val current = hud
+        if (current.matchFinished || current.reloading || current.ammo <= 0) return
+        val isHead = hit.zone == WorldHitZone.HEAD
+        val damage = hit.zone.damage
+        val now = System.currentTimeMillis()
+        if (isHead) audioEngine.playElimination() else audioEngine.playHitConfirm()
+
+        // In LAN mode, locking & shooting a real-world person in front of your camera
+        // sends exact headshot (50) / body (20) hit damage to the active remote opponent!
+        if (isLanMatch) {
+            val activeRemote = current.targets.firstOrNull { it.isRemotePlayer && !it.eliminated }
+            if (activeRemote != null) {
+                lanEngine.reportHit(activeRemote.id, isHeadshot = isHead)
+            }
+        }
+        hud = current.copy(
+            damageDealt = current.damageDealt + damage,
+            shotsHit = current.shotsHit + 1,
+            hitMarkerAlpha = 1f,
+            hitMarkerWasElimination = isHead,
+            feedBanner = BattleFeedBanner(
+                id = ++bannerSeq,
+                text = if (isHead) {
+                    "HEADSHOT -$damage (${hit.target.label})"
+                } else {
+                    "BODY HIT -$damage (${hit.target.label})"
+                },
+                isCritical = isHead,
+                createdAtMs = now
+            )
+        )
     }
 
     // 50ms animation/game loop for target motion, tracers, cooldown, reload, and hit markers
@@ -478,7 +523,8 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
                     finishMatch("DEFEAT")
                 }
             },
-            onMatchComplete = { step = OfflineStep.RESULT }
+            onMatchComplete = { step = OfflineStep.RESULT },
+            onWorldHit = { nx, ny, hit -> handleWorldObjectHit(nx, ny, hit) }
         )
 
         OfflineStep.RESULT -> MatchResultScreen(
