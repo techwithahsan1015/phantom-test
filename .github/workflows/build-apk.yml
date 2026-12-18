@@ -121,6 +121,11 @@ jobs:
           if printf '%s\n' "$SDK_LIST" | grep -Fq "build-tools;37.0.0"; then
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "build-tools;37.0.0"
           fi
+          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
+          fi
+          echo "Installed SDK platforms:"
+          ls -1 "$SDK_ROOT/platforms" || true
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
