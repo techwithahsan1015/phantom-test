@@ -51,6 +51,7 @@ import com.example.data.GameMode
 import com.example.data.PhantomRepository
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.isFirebaseInitialized
 import com.example.data.performSignOut
 import com.example.ui.PhantomViewModel
 import com.example.ui.components.TacticalBackground
@@ -64,6 +65,7 @@ import com.example.ui.screens.JoinRoomScreen
 import com.example.ui.screens.LeaderboardScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.MatchResultScreen
+import com.example.ui.screens.OfflinePracticeShell
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SettingsScreen
@@ -111,21 +113,52 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun PhantomAppRoot() {
+    val context = LocalContext.current
+    val firebaseReady = remember(context) { isFirebaseInitialized(context) }
     var splashDone by rememberSaveable { mutableStateOf(false) }
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var offlineMode by rememberSaveable { mutableStateOf(false) }
+    var currentUser by remember {
+        mutableStateOf(
+            if (firebaseReady) {
+                try { Firebase.auth.currentUser } catch (_: Exception) { null }
+            } else {
+                null
+            }
+        )
+    }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseReady) {
+        if (!firebaseReady) {
+            return@DisposableEffect onDispose {}
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        val auth = try {
+            Firebase.auth
+        } catch (_: Exception) {
+            return@DisposableEffect onDispose {}
+        }
+        val listener = FirebaseAuth.AuthStateListener { a ->
+            currentUser = a.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
     }
 
     if (!splashDone) {
         SplashScreen(onFinished = { splashDone = true })
+    } else if (offlineMode) {
+        OfflinePracticeShell(onExitOffline = { offlineMode = false })
     } else if (currentUser == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        AuthScreen(
+            firebaseReady = firebaseReady,
+            onAuthSuccess = {
+                currentUser = if (firebaseReady) {
+                    try { Firebase.auth.currentUser } catch (_: Exception) { null }
+                } else {
+                    null
+                }
+            },
+            onPlayOfflinePractice = { offlineMode = true }
+        )
     } else {
         val user = currentUser!!
         key(user.uid) {

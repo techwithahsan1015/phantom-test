@@ -369,24 +369,34 @@ fun OnboardingScreen(onComplete: () -> Unit) {
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    firebaseReady: Boolean = true,
+    onAuthSuccess: () -> Unit,
+    onPlayOfflinePractice: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        try {
+            CredentialManager.create(context)
+        } catch (_: Exception) {
+            null
+        }
+    }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope,
-            suggestAllAccountsFallback = true,
-            onPromptStateChanged = { active -> isLoading = active }
-        )
+    LaunchedEffect(firebaseReady) {
+        if (firebaseReady && credentialManager != null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = onAuthSuccess,
+                onUnauthenticated = {},
+                scope = scope,
+                suggestAllAccountsFallback = true,
+                onPromptStateChanged = { active -> isLoading = active }
+            )
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(AbyssVoid)) {
@@ -475,7 +485,11 @@ fun AuthScreen(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Sign in with Google to save your operator level, XP, match history, leaderboard rank, and connect to private multiplayer rooms.",
+                    text = if (firebaseReady) {
+                        "Sign in with Google to save your operator level, XP, match history, leaderboard rank, and connect to private multiplayer rooms."
+                    } else {
+                        "Cloud sign-in is not bundled in this APK build (missing google-services.json). Launch Offline AR Practice below, or add google-services.json to enable Google Sign-In and online rooms."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = SteelSlate
                 )
@@ -496,55 +510,69 @@ fun AuthScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(18.dp))
-                Button(
-                    onClick = {
-                        errorMessage = null
-                        isLoading = true
-                        onGoogleSignInClicked(
-                            context = context,
-                            credentialManager = credentialManager,
-                            onAuthSuccess = {
-                                isLoading = false
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg ->
-                                isLoading = false
-                                errorMessage = msg
-                            },
-                            scope = scope,
-                            onAuthCancelled = {
-                                isLoading = false
+                if (!firebaseReady) {
+                    NeonPrimaryButton(
+                        text = "Play Offline Practice",
+                        onClick = onPlayOfflinePractice,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "offline_practice_button"
+                    )
+                } else {
+                    Button(
+                        onClick = {
+                            val cm = credentialManager
+                            if (cm == null) {
+                                errorMessage = "Credential Manager unavailable on this device."
+                                return@Button
                             }
-                        )
-                    },
-                    enabled = !isLoading,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NeonCyan,
-                        contentColor = OnNeonDark
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("google_sign_in_button")
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = OnNeonDark,
-                            strokeWidth = 2.5.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.AccountCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "SIGN IN WITH GOOGLE",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                            errorMessage = null
+                            isLoading = true
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = cm,
+                                onAuthSuccess = {
+                                    isLoading = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isLoading = false
+                                    errorMessage = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = {
+                                    isLoading = false
+                                }
+                            )
+                        },
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonCyan,
+                            contentColor = OnNeonDark
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("google_sign_in_button")
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = OnNeonDark,
+                                strokeWidth = 2.5.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.AccountCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "SIGN IN WITH GOOGLE",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))

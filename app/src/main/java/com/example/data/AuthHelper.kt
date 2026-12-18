@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -30,6 +31,12 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+fun isFirebaseInitialized(context: Context): Boolean = try {
+    FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+} catch (_: Exception) {
+    false
 }
 
 @SuppressLint("DiscouragedApi")
@@ -62,7 +69,16 @@ fun attemptAutoSignIn(
     suggestAllAccountsFallback: Boolean = false,
     onPromptStateChanged: (Boolean) -> Unit = {}
 ) {
-    if (Firebase.auth.currentUser != null) {
+    if (!isFirebaseInitialized(context)) {
+        onUnauthenticated()
+        return
+    }
+    val currentUser = try {
+        Firebase.auth.currentUser
+    } catch (_: Exception) {
+        null
+    }
+    if (currentUser != null) {
         onAuthSuccess()
         return
     }
@@ -162,6 +178,10 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (!isFirebaseInitialized(context)) {
+        onAuthError("Cloud sign-in is not configured in this build (missing google-services.json).")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context")
         return
@@ -209,7 +229,11 @@ fun performSignOut(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                try {
+                    Firebase.auth.signOut()
+                } catch (_: IllegalStateException) {
+                    // FirebaseApp may not be initialized in builds without google-services.json
+                }
                 onComplete()
             }
         }
