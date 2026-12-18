@@ -1,0 +1,144 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private player profile, combat stats, and tactical preferences scoped to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "callsign": { "type": "string", "description": "Player callsign shown in game (2-24 chars)." },
+        "avatarKey": { "type": "string", "enum": ["phantom", "viper", "ghost", "titan"], "description": "Selected tactical operator avatar key." },
+        "level": { "type": "integer", "description": "Current operator level (1-100)." },
+        "xp": { "type": "integer", "description": "Total accumulated experience points." },
+        "wins": { "type": "integer", "description": "Total match victories." },
+        "losses": { "type": "integer", "description": "Total match defeats." },
+        "eliminations": { "type": "integer", "description": "Total virtual target eliminations." },
+        "shotsFired": { "type": "integer", "description": "Total virtual projectiles fired." },
+        "shotsHit": { "type": "integer", "description": "Total confirmed hits on valid virtual targets." },
+        "soundEnabled": { "type": "boolean", "description": "Toggle for tactical audio feedback." },
+        "hapticsEnabled": { "type": "boolean", "description": "Toggle for haptic feedback on shots and hits." },
+        "arOverlayIntensity": { "type": "integer", "description": "Opacity/intensity of AR HUD overlays (20-100)." },
+        "onboardingDone": { "type": "boolean", "description": "Whether onboarding flow has been completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of profile creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["userId", "callsign", "avatarKey", "level", "xp", "wins", "losses", "eliminations", "shotsFired", "shotsHit", "soundEnabled", "hapticsEnabled", "arOverlayIntensity", "onboardingDone", "createdAt", "updatedAt"]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Immutable completed match history entry stored under the player's private subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "mode": { "type": "string", "enum": ["PRACTICE", "DUEL_1V1", "FREE_FOR_ALL", "TEAM_BATTLE", "PRIVATE_ROOM"] },
+        "roomCode": { "type": "string", "description": "Room code if multiplayer, empty for practice." },
+        "result": { "type": "string", "enum": ["VICTORY", "DEFEAT", "DRAW"] },
+        "eliminations": { "type": "integer" },
+        "deaths": { "type": "integer" },
+        "accuracyPct": { "type": "integer" },
+        "xpEarned": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of match completion." }
+      },
+      "required": ["userId", "mode", "roomCode", "result", "eliminations", "deaths", "accuracyPct", "xpEarned", "durationSec", "createdAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public competitive standing with zero PII, readable by signed-in operators and writable only by owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "callsign": { "type": "string" },
+        "avatarKey": { "type": "string", "enum": ["phantom", "viper", "ghost", "titan"] },
+        "level": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "eliminations": { "type": "integer" },
+        "accuracyPct": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "callsign", "avatarKey", "level", "xp", "wins", "eliminations", "accuracyPct", "updatedAt"]
+    },
+    "BattleRoom": {
+      "title": "BattleRoom",
+      "description": "Multiplayer room document keyed by 6-character room code.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "mode": { "type": "string", "enum": ["DUEL_1V1", "FREE_FOR_ALL", "TEAM_BATTLE", "PRIVATE_ROOM"] },
+        "status": { "type": "string", "enum": ["WAITING", "CALIBRATING", "ACTIVE", "FINISHED"] },
+        "maxPlayers": { "type": "integer" },
+        "memberUids": { "type": "array", "description": "Bounded list of up to 4 participant UIDs." },
+        "winnerUid": { "type": "string" },
+        "arenaCalibrated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "hostUid", "mode", "status", "maxPlayers", "memberUids", "winnerUid", "arenaCalibrated", "createdAt", "updatedAt"]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Synchronized combat state for a player inside a multiplayer battle room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "roomCode": { "type": "string" },
+        "memberUids": { "type": "array", "description": "Denormalized participant UIDs (max 4) for fast list evaluation." },
+        "callsign": { "type": "string" },
+        "avatarKey": { "type": "string", "enum": ["phantom", "viper", "ghost", "titan"] },
+        "ready": { "type": "boolean" },
+        "connected": { "type": "boolean" },
+        "hp": { "type": "integer" },
+        "shield": { "type": "integer" },
+        "score": { "type": "integer" },
+        "eliminations": { "type": "integer" },
+        "posX": { "type": "number" },
+        "posY": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "roomCode", "memberUids", "callsign", "avatarKey", "ready", "connected", "hp", "shield", "score", "eliminations", "posX", "posY", "updatedAt"]
+    },
+    "MatchEvent": {
+      "title": "MatchEvent",
+      "description": "Validated virtual combat event inside a battle room (damage locked to 20 per valid hit).",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "shooterUid": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "damage": { "type": "integer" },
+        "eventType": { "type": "string", "enum": ["HIT", "ELIMINATION", "JOIN", "START"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "memberUids", "shooterUid", "targetUid", "damage", "eventType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated player profile and settings."
+    },
+    "/users/{userId}/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Owner-isolated match history records."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public competitive leaderboard standing with no PII."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/BattleRoom" },
+      "description": "Private multiplayer battle rooms keyed by room code."
+    },
+    "/rooms/{roomId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Live player health, shield, ready status, and score per room."
+    },
+    "/rooms/{roomId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/MatchEvent" },
+      "description": "Real-time validated virtual hit and elimination events."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Phantom Strike",
+  "description": "Futuristic mobile AR multiplayer shooting battle game with camera battlefield overlays, practice mode, multiplayer rooms, calibration, and tactical leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
