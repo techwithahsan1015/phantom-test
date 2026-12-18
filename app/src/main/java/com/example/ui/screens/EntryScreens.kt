@@ -486,9 +486,9 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = if (firebaseReady) {
-                        "Sign in with Google to save your operator level, XP, match history, leaderboard rank, and connect to private multiplayer rooms."
+                        "Sign in with Google for online cloud rooms and rankings, or play offline LAN multiplayer over Wi-Fi / Hotspot."
                     } else {
-                        "Cloud sign-in is not bundled in this APK build (missing google-services.json). Launch Offline AR Practice below, or add google-services.json to enable Google Sign-In and online rooms."
+                        "Cloud sign-in is not bundled in this APK (missing google-services.json). Launch Offline Arena below to play Solo or LAN Multiplayer with friends over Wi-Fi / Hotspot."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = SteelSlate
@@ -512,7 +512,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(18.dp))
                 if (!firebaseReady) {
                     NeonPrimaryButton(
-                        text = "Play Offline Practice",
+                        text = "Play Offline & LAN",
                         onClick = onPlayOfflinePractice,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "offline_practice_button"
@@ -573,6 +573,19 @@ fun AuthScreen(
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TextButton(
+                        onClick = onPlayOfflinePractice,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("offline_lan_secondary_button")
+                    ) {
+                        Text(
+                            text = "OFFLINE LAN MULTIPLAYER (NO LOGIN)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
