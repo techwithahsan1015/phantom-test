@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +82,7 @@ import com.example.game.BattleHudState
 import com.example.game.DetectedWorldTarget
 import com.example.game.LiveVisionDetector
 import com.example.game.VirtualTarget
+import com.example.game.WeaponType
 import com.example.game.WorldHitResult
 import com.example.game.WorldHitZone
 import com.example.ui.components.ArCameraViewport
@@ -120,7 +124,8 @@ fun ArBattleScreen(
     onMatchComplete: () -> Unit,
     onWorldHit: (normX: Float, normY: Float, hit: WorldHitResult) -> Unit = { _, _, _ -> },
     strictHumanOnly: Boolean = false,
-    onMissShot: (normX: Float, normY: Float) -> Unit = { _, _ -> }
+    onMissShot: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onSelectWeapon: (WeaponType) -> Unit = {}
 ) {
     BackHandler(onBack = onExitBattle)
     val context = LocalContext.current
@@ -131,6 +136,7 @@ fun ArBattleScreen(
     var gunRecoil by remember { mutableFloatStateOf(0f) }
     var muzzleFlash by remember { mutableFloatStateOf(0f) }
     var shotTrigger by remember { mutableIntStateOf(0) }
+    var isFireHeld by remember { mutableStateOf(false) }
     var localTracerSeq by remember { mutableStateOf(0L) }
     var localImpactPoint by remember { mutableStateOf<Pair<Offset, Long>?>(null) }
     var localWorldTargets by remember { mutableStateOf<List<DetectedWorldTarget>>(emptyList()) }
@@ -247,6 +253,24 @@ fun ArBattleScreen(
         }
     }
 
+    val latestHud by rememberUpdatedState(hud)
+    val latestReticleX by rememberUpdatedState(reticleX)
+    val latestReticleY by rememberUpdatedState(reticleY)
+    val latestTriggerShot by rememberUpdatedState(::triggerShot)
+
+    // Hold-to-fire loop for full-auto weapons (Vector SMG & Apex Rifle) until ammo runs out
+    LaunchedEffect(isFireHeld) {
+        if (!isFireHeld) return@LaunchedEffect
+        while (isFireHeld && !latestHud.matchFinished) {
+            val weapon = latestHud.selectedWeapon
+            if (!weapon.isFullAuto) break
+            delay(weapon.cooldownMs + 8L)
+            if (!isFireHeld || latestHud.matchFinished || !latestHud.selectedWeapon.isFullAuto) break
+            if (latestHud.reloading || latestHud.ammo <= 0) break
+            latestTriggerShot(latestReticleX, latestReticleY)
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(AbyssVoid)) {
         val isLandscape = maxWidth > maxHeight
         // 1. Live CameraX Feed + Real-Time On-Device ML Kit Pose/Object Analyzer
@@ -294,7 +318,7 @@ fun ArBattleScreen(
                 }
         ) {
             val nowMs = System.currentTimeMillis()
-            val muzzleNorm = computeBlasterMuzzleNorm(isLandscape, hud.aimDownSights, gunRecoil)
+            val muzzleNorm = computeBlasterMuzzleNorm(isLandscape, hud.aimDownSights, gunRecoil, hud.selectedWeapon)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -443,6 +467,49 @@ fun ArBattleScreen(
                     drawLine(hmColor, Offset(rx - d2, ry + d2), Offset(rx - d1, ry + d1), 3.dp.toPx())
                     drawLine(hmColor, Offset(rx + d2, ry + d2), Offset(rx + d1, ry + d1), 3.dp.toPx())
                 }
+
+                // Weapon-specific reticle details (Shotgun wide spread / Rail Sniper ADS scope)
+                if (hud.selectedWeapon == WeaponType.SCATTER_SHOTGUN) {
+                    val spreadR = (if (hud.aimDownSights) 34.dp else 46.dp).toPx()
+                    drawCircle(
+                        color = HazardAmber.copy(alpha = 0.55f),
+                        radius = spreadR,
+                        center = Offset(rx, ry),
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                } else if (hud.selectedWeapon == WeaponType.RAIL_SNIPER && hud.aimDownSights) {
+                    val scopeR = minOf(w, h) * 0.34f
+                    // Dark peripheral tunnel outside sniper optic
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                0.72f to AbyssVoid.copy(alpha = 0.88f),
+                                1.0f to AbyssVoid.copy(alpha = 0.96f)
+                            ),
+                            center = Offset(rx, ry),
+                            radius = maxOf(w, h) * 0.75f
+                        ),
+                        radius = maxOf(w, h) * 0.75f,
+                        center = Offset(rx, ry)
+                    )
+                    drawCircle(
+                        color = NeonCyan.copy(alpha = 0.85f),
+                        radius = scopeR,
+                        center = Offset(rx, ry),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    // Precision hairline crossbars with mil-dot ticks
+                    drawLine(NeonCyan.copy(alpha = 0.75f), Offset(rx - scopeR, ry), Offset(rx + scopeR, ry), 1.dp.toPx())
+                    drawLine(NeonCyan.copy(alpha = 0.75f), Offset(rx, ry - scopeR), Offset(rx, ry + scopeR), 1.dp.toPx())
+                    for (t in 1..3) {
+                        val offsetPx = scopeR * (t * 0.22f)
+                        drawLine(IceWhite.copy(alpha = 0.8f), Offset(rx - 4.dp.toPx(), ry + offsetPx), Offset(rx + 4.dp.toPx(), ry + offsetPx), 1.2.dp.toPx())
+                        drawLine(IceWhite.copy(alpha = 0.8f), Offset(rx + offsetPx, ry - 4.dp.toPx()), Offset(rx + offsetPx, ry + 4.dp.toPx()), 1.2.dp.toPx())
+                        drawLine(IceWhite.copy(alpha = 0.8f), Offset(rx - offsetPx, ry - 4.dp.toPx()), Offset(rx - offsetPx, ry + 4.dp.toPx()), 1.2.dp.toPx())
+                    }
+                }
             }
 
             // Target Callsign Labels positioned in sync with Canvas targets
@@ -541,6 +608,7 @@ fun ArBattleScreen(
             reloading = hud.reloading,
             reloadProgress = hud.reloadProgress,
             shotTrigger = shotTrigger,
+            weaponType = hud.selectedWeapon,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -647,6 +715,13 @@ fun ArBattleScreen(
                 }
                 if (hud.aimDownSights) {
                     StatusBadge(text = "ADS LOCK", color = HazardAmber)
+                }
+                StatusBadge(
+                    text = "${hud.selectedWeapon.shortName} · ${hud.selectedWeapon.rangeTag}",
+                    color = if (hud.selectedWeapon.isHeavyAccent) HazardAmber else NeonCyan
+                )
+                if (hud.selectedWeapon.isFullAuto) {
+                    StatusBadge(text = "AUTO", color = AegisTeal)
                 }
                 if (hud.cameraActive && localWorldTargets.isNotEmpty()) {
                     StatusBadge(text = "DETECTED ${localWorldTargets.size}", color = EliminationCrimson)
@@ -763,23 +838,31 @@ fun ArBattleScreen(
                     }
                 }
 
-                // Center Bottom: Compact HP & Shield Strip
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = AbyssVoid.copy(alpha = 0.82f),
-                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                // Center Bottom: Compact Weapon Switcher + HP & Shield Strip
+                Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 16.dp)
-                        .widthIn(max = 320.dp)
+                        .padding(horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    WeaponSelectorStrip(
+                        selectedWeapon = hud.selectedWeapon,
+                        onSelectWeapon = onSelectWeapon
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = AbyssVoid.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier.widthIn(max = 320.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         Column(modifier = Modifier.weight(1.3f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -837,6 +920,7 @@ fun ArBattleScreen(
                             )
                         }
                     }
+                    }
                 }
 
                 // Right Thumb Cluster: Large FIRE Trigger
@@ -852,14 +936,30 @@ fun ArBattleScreen(
                     }
                     Surface(
                         shape = CircleShape,
-                        color = if (hud.reloading) SteelSlate.copy(alpha = 0.35f) else NeonCyan,
+                        color = when {
+                            hud.reloading -> SteelSlate.copy(alpha = 0.35f)
+                            isFireHeld && hud.selectedWeapon.isFullAuto -> HazardAmber
+                            else -> NeonCyan
+                        },
                         shadowElevation = 8.dp,
                         border = BorderStroke(3.dp, IceWhite.copy(alpha = 0.85f)),
                         modifier = Modifier
                             .size(80.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !hud.matchFinished) {
-                                triggerShot(reticleX, reticleY)
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        if (!latestHud.matchFinished) {
+                                            latestTriggerShot(latestReticleX, latestReticleY)
+                                            isFireHeld = true
+                                            try {
+                                                awaitRelease()
+                                            } finally {
+                                                isFireHeld = false
+                                            }
+                                        }
+                                    }
+                                )
                             }
                             .testTag("fire_button")
                     ) {
@@ -871,10 +971,10 @@ fun ArBattleScreen(
                                 imageVector = Icons.Default.GpsFixed,
                                 contentDescription = "Fire virtual pulse",
                                 tint = OnNeonDark,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                             Text(
-                                text = "FIRE",
+                                text = if (hud.selectedWeapon.isFullAuto) "AUTO" else "FIRE",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = OnNeonDark
                             )
@@ -888,9 +988,16 @@ fun ArBattleScreen(
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Weapon Switcher Strip (Shotgun / SMG / Pistol / Rifle / Sniper)
+                WeaponSelectorStrip(
+                    selectedWeapon = hud.selectedWeapon,
+                    onSelectWeapon = onSelectWeapon,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+
                 // Controls Row: Reload / Aim / Fire
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -977,14 +1084,30 @@ fun ArBattleScreen(
                         }
                         Surface(
                             shape = CircleShape,
-                            color = if (hud.reloading) SteelSlate.copy(alpha = 0.35f) else NeonCyan,
+                            color = when {
+                                hud.reloading -> SteelSlate.copy(alpha = 0.35f)
+                                isFireHeld && hud.selectedWeapon.isFullAuto -> HazardAmber
+                                else -> NeonCyan
+                            },
                             shadowElevation = 8.dp,
                             border = BorderStroke(3.dp, IceWhite.copy(alpha = 0.85f)),
                             modifier = Modifier
                                 .size(82.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !hud.matchFinished) {
-                                    triggerShot(reticleX, reticleY)
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            if (!latestHud.matchFinished) {
+                                                latestTriggerShot(latestReticleX, latestReticleY)
+                                                isFireHeld = true
+                                                try {
+                                                    awaitRelease()
+                                                } finally {
+                                                    isFireHeld = false
+                                                }
+                                            }
+                                        }
+                                    )
                                 }
                                 .testTag("fire_button")
                         ) {
@@ -999,7 +1122,7 @@ fun ArBattleScreen(
                                     modifier = Modifier.size(28.dp)
                                 )
                                 Text(
-                                    text = "FIRE",
+                                    text = if (hud.selectedWeapon.isFullAuto) "AUTO" else "FIRE",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = OnNeonDark
                                 )
@@ -1107,6 +1230,63 @@ fun ArBattleScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = SteelSlate
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeaponSelectorStrip(
+    selectedWeapon: WeaponType,
+    onSelectWeapon: (WeaponType) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        WeaponType.entries.forEach { weapon ->
+            val selected = weapon == selectedWeapon
+            val accent = if (weapon.isHeavyAccent) HazardAmber else NeonCyan
+            // Reserve 48.dp touch target height while keeping visual pill sleek
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelectWeapon(weapon) }
+                    .testTag("weapon_chip_${weapon.name.lowercase()}")
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) accent.copy(alpha = 0.24f) else AbyssVoid.copy(alpha = 0.72f),
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) accent else SteelSlate.copy(alpha = 0.45f)
+                    )
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = weapon.shortName,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                            ),
+                            color = if (selected) accent else IceWhite.copy(alpha = 0.85f),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = weapon.rangeTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) IceWhite else SteelSlate,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

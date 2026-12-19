@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
 import com.example.game.DetectedWorldTarget
+import com.example.game.WeaponType
 import com.example.ui.theme.AbyssVoid
 import com.example.ui.theme.AegisTeal
 import com.example.ui.theme.ElectricBlue
@@ -49,17 +51,18 @@ import kotlin.math.sin
 fun computeBlasterMuzzleNorm(
     isLandscape: Boolean,
     aimDownSights: Boolean,
-    recoil: Float
+    recoil: Float,
+    weaponType: WeaponType = WeaponType.PULSE_PISTOL
 ): Offset {
     val baseX = if (aimDownSights) 0.50f else if (isLandscape) 0.64f else 0.66f
-    val baseY = if (aimDownSights) {
+    val baseY = (if (aimDownSights) {
         if (isLandscape) 0.59f else 0.65f
     } else {
         if (isLandscape) 0.57f else 0.63f
-    }
+    }) + weaponType.muzzleYOffsetNorm
     return Offset(
         x = baseX,
-        y = (baseY - recoil * 0.032f).coerceIn(0.42f, 0.85f)
+        y = (baseY - recoil * 0.032f * weaponType.recoilScale).coerceIn(0.36f, 0.85f)
     )
 }
 
@@ -189,6 +192,8 @@ private class MuzzleAnchorState {
     var density: Float = 2.75f
     var initialized: Boolean = false
     var pendingEmits: Int = 0
+    var flashScale: Float = 1f
+    var smokeScale: Float = 1f
 }
 
 @Composable
@@ -201,6 +206,7 @@ fun PulseBlasterOverlay(
     reloading: Boolean,
     reloadProgress: Float,
     shotTrigger: Int = 0,
+    weaponType: WeaponType = WeaponType.PULSE_PISTOL,
     modifier: Modifier = Modifier
 ) {
     val densityPx = LocalDensity.current.density
@@ -210,12 +216,31 @@ fun PulseBlasterOverlay(
     var particleFrameTick by remember { mutableLongStateOf(0L) }
     var isSimulating by remember { mutableStateOf(false) }
 
+    // Smooth quick weapon-swap drop & raise animation
+    var swapVisibleKey by remember { mutableStateOf(weaponType) }
+    var swapDip by remember { mutableStateOf(false) }
+    LaunchedEffect(weaponType) {
+        if (weaponType != swapVisibleKey) {
+            swapDip = true
+            kotlinx.coroutines.delay(95L)
+            swapVisibleKey = weaponType
+            swapDip = false
+        }
+    }
+    val swapOffsetFrac by animateFloatAsState(
+        targetValue = if (swapDip) 1f else 0f,
+        animationSpec = tween(durationMillis = if (swapDip) 90 else 150),
+        label = "weapon_swap_dip"
+    )
+
     // Queue bursts whenever a shot is fired (never drops bursts during rapid fire)
     LaunchedEffect(shotTrigger) {
         if (shotTrigger > lastHandledShot) {
             val delta = (shotTrigger - lastHandledShot).coerceAtMost(3)
             lastHandledShot = shotTrigger
             anchor.pendingEmits += delta
+            anchor.flashScale = weaponType.flashScale
+            anchor.smokeScale = weaponType.smokeScale
             isSimulating = true
         } else if (shotTrigger < lastHandledShot) {
             lastHandledShot = shotTrigger
@@ -240,7 +265,9 @@ fun PulseBlasterOverlay(
                                 forward = anchor.forward,
                                 right = anchor.right,
                                 scale = anchor.scale,
-                                density = anchor.density
+                                density = anchor.density,
+                                flashScale = anchor.flashScale,
+                                smokeScale = anchor.smokeScale
                             )
                         }
                     }
@@ -283,9 +310,10 @@ fun PulseBlasterOverlay(
         @Suppress("UNUSED_VARIABLE")
         val tick = particleFrameTick
 
+        val activeWeapon = swapVisibleKey
         val w = size.width
         val h = size.height
-        val muzzleNorm = computeBlasterMuzzleNorm(isLandscape, aimDownSights, recoil)
+        val muzzleNorm = computeBlasterMuzzleNorm(isLandscape, aimDownSights, recoil, activeWeapon)
 
         // Subtle organic hand breathing sway
         val swayAmp = if (aimDownSights) 2.dp.toPx() else 5.dp.toPx()
@@ -295,10 +323,11 @@ fun PulseBlasterOverlay(
         val scale = if (isLandscape) 1.06f else 0.96f
         val baseAngle = if (aimDownSights) 0f else if (isLandscape) -12f else -14f
         val reloadTilt = if (reloading) sin(reloadProgress * PI.toFloat()) * 30f else 0f
-        val reloadDropY = if (reloading) sin(reloadProgress * PI.toFloat()) * 42.dp.toPx() else 0f
-        val recoilKickY = recoil * 30.dp.toPx()
-        val recoilPitch = recoil * 7.5f
-        val slideBlowback = recoil * 22.dp.toPx() * scale
+        val swapDropY = swapOffsetFrac * 180.dp.toPx()
+        val reloadDropY = (if (reloading) sin(reloadProgress * PI.toFloat()) * 42.dp.toPx() else 0f) + swapDropY
+        val recoilKickY = recoil * 28.dp.toPx() * activeWeapon.recoilScale
+        val recoilPitch = recoil * 6.5f * activeWeapon.recoilScale
+        val slideBlowback = recoil * 20.dp.toPx() * scale * activeWeapon.recoilScale
 
         val muzzle = Offset(muzzleNorm.x * w + swayX, muzzleNorm.y * h + swayY + reloadDropY)
         val pivot = Offset(muzzle.x + if (aimDownSights) 0f else 36.dp.toPx() * scale, h + 30.dp.toPx())
@@ -344,10 +373,29 @@ fun PulseBlasterOverlay(
             ambientFlash = flash
         )
 
-        // 2. SCULPTED 3D FIRST-PERSON SCI-FI ENERGY HANDGUN + TACTICAL GLOVE
+        // 2. SCULPTED 3D FIRST-PERSON SCI-FI WEAPON + TACTICAL GLOVE
         rotate(degrees = totalAngleDeg, pivot = pivot) {
             val cx = muzzle.x
             val topY = muzzle.y + recoilKickY + 2.dp.toPx()
+
+            when (activeWeapon) {
+                WeaponType.SCATTER_SHOTGUN -> drawScatterShotgun(
+                    cx, topY, h, scale, slideBlowback, accentColor, flash, corePulse,
+                    barrelHeat, ammoFraction, reloading, reloadProgress
+                )
+                WeaponType.VECTOR_SMG -> drawVectorSmg(
+                    cx, topY, h, scale, slideBlowback, accentColor, flash, corePulse,
+                    barrelHeat, ammoFraction, reloading, reloadProgress
+                )
+                WeaponType.APEX_RIFLE -> drawApexRifle(
+                    cx, topY, h, scale, slideBlowback, accentColor, flash, corePulse,
+                    barrelHeat, ammoFraction, reloading, reloadProgress
+                )
+                WeaponType.RAIL_SNIPER -> drawRailSniper(
+                    cx, topY, h, scale, slideBlowback, accentColor, flash, corePulse,
+                    barrelHeat, ammoFraction, reloading, reloadProgress
+                )
+                WeaponType.PULSE_PISTOL -> {
 
             // --- A. Armored Tactical Hand / Glove gripping receiver ---
             val handOffsetX = if (aimDownSights) 0f else 18.dp.toPx() * scale
@@ -672,6 +720,8 @@ fun PulseBlasterOverlay(
                 end = Offset(cx + slideBotW * 0.72f, slideY + 124.dp.toPx() * scale),
                 strokeWidth = 1.dp.toPx()
             )
+                }
+            }
         }
 
         // 3. Explosive muzzle flash plumes, shockwave rings & side compensator gas jets

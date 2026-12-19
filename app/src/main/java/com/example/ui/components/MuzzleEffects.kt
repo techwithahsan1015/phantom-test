@@ -87,10 +87,14 @@ internal class MuzzleParticleEngine {
         forward: Offset,
         right: Offset,
         scale: Float,
-        density: Float
+        density: Float,
+        flashScale: Float = 1f,
+        smokeScale: Float = 1f
     ) {
         val px = density * scale
-        barrelHeat = (barrelHeat + 0.58f).coerceAtMost(1f)
+        val fPx = px * flashScale
+        val sPx = px * smokeScale
+        barrelHeat = (barrelHeat + 0.45f * flashScale).coerceAtMost(1f)
 
         // 1. Keep burst list bounded for steady 60+ FPS during rapid fire
         if (bursts.size >= 4) bursts.removeAt(0)
@@ -110,7 +114,7 @@ internal class MuzzleParticleEngine {
                 1, 2 -> rngBetween(42f, 66f)
                 else -> rngBetween(24f, 44f)
             }
-            flareLengths.add(baseLen * px)
+            flareLengths.add(baseLen * fPx)
         }
 
         bursts.add(
@@ -118,12 +122,12 @@ internal class MuzzleParticleEngine {
                 origin = origin,
                 forward = forward,
                 right = right,
-                scale = scale,
+                scale = scale * flashScale,
                 maxAge = rngBetween(0.095f, 0.135f),
-                forwardLen = rngBetween(68f, 94f) * px,
-                sideLen = rngBetween(20f, 30f) * px,
-                leftJetLen = rngBetween(48f, 70f) * px,
-                rightJetLen = rngBetween(48f, 70f) * px,
+                forwardLen = rngBetween(68f, 94f) * fPx,
+                sideLen = rngBetween(20f, 30f) * fPx,
+                leftJetLen = rngBetween(48f, 70f) * fPx,
+                rightJetLen = rngBetween(48f, 70f) * fPx,
                 skew = rngBetween(-0.18f, 0.18f),
                 flareAnglesRad = flareAngles,
                 flareLengths = flareLengths
@@ -131,7 +135,7 @@ internal class MuzzleParticleEngine {
         )
 
         // 2. Incandescent streaked spark particles (forward cone + side compensator vents)
-        val sparkCount = 20
+        val sparkCount = (18 * flashScale).toInt().coerceIn(12, 30)
         for (i in 0 until sparkCount) {
             val isSideVent = i >= 13
             val dir = if (isSideVent) {
@@ -167,7 +171,7 @@ internal class MuzzleParticleEngine {
         trimOld(sparks, maxCount = 96)
 
         // 3. Multi-layered volumetric blast smoke clouds (forward plume + side vent puffs)
-        val puffCount = 10
+        val puffCount = (9 * smokeScale).toInt().coerceIn(7, 15)
         for (i in 0 until puffCount) {
             val kind = when {
                 i < 5 -> 0 // Forward expanding plume
@@ -183,11 +187,11 @@ internal class MuzzleParticleEngine {
                 else -> rotateDir(forward, rngBetween(-14f, 14f) * (PI / 180.0).toFloat())
             }
             val speed = when (kind) {
-                0 -> rngBetween(115f, 245f) * px
-                1 -> rngBetween(110f, 210f) * px
-                else -> rngBetween(42f, 95f) * px
+                0 -> rngBetween(115f, 245f) * sPx
+                1 -> rngBetween(110f, 210f) * sPx
+                else -> rngBetween(42f, 95f) * sPx
             }
-            val offsetDist = if (kind == 1) rngBetween(8f, 16f) * px else rngBetween(2f, 10f) * px
+            val offsetDist = if (kind == 1) rngBetween(8f, 16f) * sPx else rngBetween(2f, 10f) * sPx
             val baseTone = when (rng.nextInt(3)) {
                 0 -> Color(0xFFB8C4D0)
                 1 -> Color(0xFF93A1B0)
@@ -199,8 +203,8 @@ internal class MuzzleParticleEngine {
                     y = origin.y + dir.y * offsetDist,
                     vx = dir.x * speed,
                     vy = dir.y * speed,
-                    startRadius = (if (kind == 2) rngBetween(10f, 16f) else rngBetween(7f, 13f)) * px,
-                    maxRadius = (if (kind == 0) rngBetween(44f, 70f) else if (kind == 1) rngBetween(34f, 54f) else rngBetween(30f, 46f)) * px,
+                    startRadius = (if (kind == 2) rngBetween(10f, 16f) else rngBetween(7f, 13f)) * sPx,
+                    maxRadius = (if (kind == 0) rngBetween(44f, 70f) else if (kind == 1) rngBetween(34f, 54f) else rngBetween(30f, 46f)) * sPx,
                     maxAge = if (kind == 1) rngBetween(0.48f, 0.85f) else rngBetween(0.85f, 1.52f),
                     peakAlpha = when (kind) {
                         0 -> rngBetween(0.22f, 0.34f)

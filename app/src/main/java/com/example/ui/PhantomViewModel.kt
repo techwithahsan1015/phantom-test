@@ -20,6 +20,7 @@ import com.example.game.BattleHudState
 import com.example.game.ProjectileTracer
 import com.example.game.SimulatedArenaAnchor
 import com.example.game.VirtualTarget
+import com.example.game.WeaponType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -85,6 +86,9 @@ class PhantomViewModel(
     private var bannerIdSeq: Long = 0L
     private val processedEventIds = mutableSetOf<String>()
     private var resultPersistedForMatch = false
+    private val weaponMagAmmo = mutableMapOf<WeaponType, Int>().apply {
+        WeaponType.entries.forEach { put(it, it.maxAmmo) }
+    }
 
     val profileState: StateFlow<UiState<UserProfile>> = repository.observeProfile(currentUserId)
         .map<UserProfile?, UiState<UserProfile>> { profile ->
@@ -436,13 +440,16 @@ class PhantomViewModel(
                 // Reload progress
                 val stillReloading = current.reloading
                 val reloadProg = if (stillReloading) {
-                    ((now - reloadStartMs).toFloat() / BattleHudState.RELOAD_DURATION_MS).coerceIn(0f, 1f)
+                    ((now - reloadStartMs).toFloat() / current.selectedWeapon.reloadMs).coerceIn(0f, 1f)
                 } else 0f
                 val finishedReload = stillReloading && reloadProg >= 1f
+                if (finishedReload) {
+                    weaponMagAmmo[current.selectedWeapon] = current.maxAmmo
+                }
 
                 // Cooldown ring
-                val cdRemain = (BattleHudState.SHOT_COOLDOWN_MS - (now - lastShotTimeMs)).coerceAtLeast(0L)
-                val cdFraction = cdRemain.toFloat() / BattleHudState.SHOT_COOLDOWN_MS
+                val cdRemain = (current.selectedWeapon.cooldownMs - (now - lastShotTimeMs)).coerceAtLeast(0L)
+                val cdFraction = cdRemain.toFloat() / current.selectedWeapon.cooldownMs
 
                 // Decay hit marker & damage flash & tracers
                 val newHitAlpha = (current.hitMarkerAlpha - dt * 3.8f).coerceAtLeast(0f)
@@ -490,6 +497,30 @@ class PhantomViewModel(
         _battleState.update { it.copy(aimDownSights = !it.aimDownSights) }
     }
 
+    fun selectWeapon(weapon: WeaponType) {
+        val current = _battleState.value
+        if (current.selectedWeapon == weapon) return
+        weaponMagAmmo[current.selectedWeapon] = current.ammo
+        val restoredAmmo = (weaponMagAmmo[weapon] ?: weapon.maxAmmo).coerceIn(0, weapon.maxAmmo)
+        audioEngine.playReload()
+        _battleState.update {
+            it.copy(
+                selectedWeapon = weapon,
+                ammo = restoredAmmo,
+                maxAmmo = weapon.maxAmmo,
+                reloading = false,
+                reloadProgress = 0f,
+                cooldownFraction = 0f,
+                feedBanner = BattleFeedBanner(
+                    id = ++bannerIdSeq,
+                    text = "${weapon.displayName} [${weapon.rangeTag}]",
+                    isCritical = false,
+                    createdAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
     fun triggerReload() {
         val hud = _battleState.value
         if (hud.reloading || hud.ammo >= hud.maxAmmo || hud.matchFinished) return
@@ -506,7 +537,7 @@ class PhantomViewModel(
         val now = System.currentTimeMillis()
         val hud = _battleState.value
         if (hud.matchFinished || hud.reloading) return false
-        if (now - lastShotTimeMs < BattleHudState.SHOT_COOLDOWN_MS) return false
+        if (now - lastShotTimeMs < hud.selectedWeapon.cooldownMs) return false
         if (hud.ammo <= 0) {
             audioEngine.playEmptyClick()
             triggerReload()

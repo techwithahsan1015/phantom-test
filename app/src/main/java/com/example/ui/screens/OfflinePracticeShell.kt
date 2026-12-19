@@ -23,6 +23,7 @@ import com.example.game.BattleHudState
 import com.example.game.ProjectileTracer
 import com.example.game.SimulatedArenaAnchor
 import com.example.game.VirtualTarget
+import com.example.game.WeaponType
 import com.example.game.WorldHitResult
 import com.example.game.WorldHitZone
 import com.example.lan.LanMultiplayerEngine
@@ -75,6 +76,11 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
     var bannerSeq by remember { mutableLongStateOf(0L) }
     var battleRunId by remember { mutableIntStateOf(0) }
     var lastSeenMatchSeq by remember { mutableIntStateOf(0) }
+    val weaponMagAmmo = remember {
+        mutableMapOf<WeaponType, Int>().apply {
+            WeaponType.entries.forEach { put(it, it.maxAmmo) }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { lanEngine.stopAll() }
@@ -143,13 +149,16 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
             ArBattleEngine.spawnPracticeTargets(3)
         }
 
+        WeaponType.entries.forEach { weaponMagAmmo[it] = it.maxAmmo }
+        val startWeapon = hud.selectedWeapon
         hud = BattleHudState(
             mode = if (isLanMatch && room != null) room.mode else GameMode.PRACTICE,
             roomCode = if (isLanMatch) room?.roomCode.orEmpty() else "",
             playerHp = VirtualTarget.MAX_HP,
             playerShield = VirtualTarget.MAX_SHIELD,
-            ammo = BattleHudState.MAX_AMMO,
-            maxAmmo = BattleHudState.MAX_AMMO,
+            selectedWeapon = startWeapon,
+            ammo = startWeapon.maxAmmo,
+            maxAmmo = startWeapon.maxAmmo,
             targets = initialTargets,
             targetGoal = if (isLanMatch && remotePlayers.isNotEmpty()) remotePlayers.size else 5,
             cameraActive = cameraGranted,
@@ -157,6 +166,28 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
         )
         battleRunId++
         step = OfflineStep.BATTLE
+    }
+
+    fun selectWeapon(weapon: WeaponType) {
+        val current = hud
+        if (current.selectedWeapon == weapon) return
+        weaponMagAmmo[current.selectedWeapon] = current.ammo
+        val restoredAmmo = (weaponMagAmmo[weapon] ?: weapon.maxAmmo).coerceIn(0, weapon.maxAmmo)
+        audioEngine.playReload()
+        hud = current.copy(
+            selectedWeapon = weapon,
+            ammo = restoredAmmo,
+            maxAmmo = weapon.maxAmmo,
+            reloading = false,
+            reloadProgress = 0f,
+            cooldownFraction = 0f,
+            feedBanner = BattleFeedBanner(
+                id = ++bannerSeq,
+                text = "${weapon.displayName} [${weapon.rangeTag}]",
+                isCritical = false,
+                createdAtMs = System.currentTimeMillis()
+            )
+        )
     }
 
     // React to incoming LAN match transitions (host starting match, returning to lobby, winner declared)
@@ -233,7 +264,7 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
         if (current.matchFinished) return false
         val now = System.currentTimeMillis()
         if (current.reloading) return false
-        if (now - lastShotTimeMs < BattleHudState.SHOT_COOLDOWN_MS) return false
+        if (now - lastShotTimeMs < current.selectedWeapon.cooldownMs) return false
         if (current.ammo <= 0) {
             audioEngine.playEmptyClick()
             reloadStartMs = now
@@ -338,7 +369,7 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
         val current = hud
         val now = System.currentTimeMillis()
         if (current.matchFinished || current.reloading || current.ammo <= 0) return
-        if (now - lastShotTimeMs < BattleHudState.SHOT_COOLDOWN_MS) return
+        if (now - lastShotTimeMs < current.selectedWeapon.cooldownMs) return
         lastShotTimeMs = now
 
         val isHead = hit.zone == WorldHitZone.HEAD
@@ -386,7 +417,7 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
         val current = hud
         val now = System.currentTimeMillis()
         if (current.matchFinished || current.reloading) return
-        if (now - lastShotTimeMs < BattleHudState.SHOT_COOLDOWN_MS) return
+        if (now - lastShotTimeMs < current.selectedWeapon.cooldownMs) return
         if (current.ammo <= 0) {
             audioEngine.playEmptyClick()
             reloadStartMs = now
@@ -424,12 +455,15 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
             hud = hud.let { s ->
                 val movedTargets = ArBattleEngine.stepTargets(s.targets, dtSec, now, s.aimDownSights)
                 val activeTracers = s.tracers.filter { now - it.createdAtMs < 260L }
-                val cooldown = (1f - (now - lastShotTimeMs).toFloat() / BattleHudState.SHOT_COOLDOWN_MS)
+                val cooldown = (1f - (now - lastShotTimeMs).toFloat() / s.selectedWeapon.cooldownMs)
                     .coerceIn(0f, 1f)
                 val reloadProg = if (s.reloading) {
-                    ((now - reloadStartMs).toFloat() / BattleHudState.RELOAD_DURATION_MS).coerceIn(0f, 1f)
+                    ((now - reloadStartMs).toFloat() / s.selectedWeapon.reloadMs).coerceIn(0f, 1f)
                 } else 0f
                 val finishReload = s.reloading && reloadProg >= 1f
+                if (finishReload) {
+                    weaponMagAmmo[s.selectedWeapon] = s.maxAmmo
+                }
                 val banner = s.feedBanner?.takeIf { now - it.createdAtMs < 1300L }
 
                 s.copy(
@@ -569,7 +603,8 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
             onMatchComplete = { step = OfflineStep.RESULT },
             onWorldHit = { nx, ny, hit -> handleWorldObjectHit(nx, ny, hit) },
             strictHumanOnly = isLanMatch && hud.cameraActive,
-            onMissShot = { nx, ny -> consumeAmmoOnMiss(nx, ny) }
+            onMissShot = { nx, ny -> consumeAmmoOnMiss(nx, ny) },
+            onSelectWeapon = { w -> selectWeapon(w) }
         )
 
         OfflineStep.RESULT -> MatchResultScreen(

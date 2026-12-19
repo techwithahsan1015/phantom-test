@@ -328,7 +328,8 @@ private fun AuthenticatedAppShell(
             onToggleAim = { vm.toggleAim() },
             onReload = { vm.triggerReload() },
             onExitBattle = { vm.endBattleEarly() },
-            onMatchComplete = { screen = AppScreen.MATCH_RESULT }
+            onMatchComplete = { screen = AppScreen.MATCH_RESULT },
+            onSelectWeapon = { vm.selectWeapon(it) }
         )
 
         AppScreen.MATCH_RESULT -> MatchResultScreen(
