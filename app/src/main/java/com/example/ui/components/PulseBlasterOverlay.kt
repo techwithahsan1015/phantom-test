@@ -64,8 +64,8 @@ fun computeBlasterMuzzleNorm(
 }
 
 /**
- * Draws real-world ML Kit detected bounding boxes, cybernetic wireframe skeletons,
- * distinct HEADSHOT (50 dmg) and BODY (20 dmg) hitboxes directly on the live camera feed.
+ * Draws strict human-only ML Kit pose overlays: tight torso polygon, skeleton wireframe,
+ * and circular HEADSHOT (50 dmg) ring directly matching the exact hit-detection geometry.
  */
 @Composable
 fun WorldDetectionOverlay(
@@ -79,53 +79,43 @@ fun WorldDetectionOverlay(
         val w = size.width
         val h = size.height
 
-        targets.forEach { target ->
-            val body = target.bodyRect
+        targets.filter { it.isPerson }.forEach { target ->
             val head = target.headRect
-            val headAimed = head != null && head.contains(reticleX, reticleY, pad = 0.03f)
-            val bodyAimed = !headAimed && body.contains(reticleX, reticleY, pad = 0.025f)
+            val headAimed = target.containsHead(reticleX, reticleY)
+            val bodyAimed = !headAimed && target.containsBody(reticleX, reticleY)
 
-            val fullTop = (head?.top ?: body.top) * h
-            val fullLeft = minOf(head?.left ?: body.left, body.left) * w
-            val fullRight = maxOf(head?.right ?: body.right, body.right) * w
-            val fullBottom = body.bottom * h
-
-            val outerColor = when {
-                headAimed -> EliminationCrimson
-                bodyAimed -> HazardAmber
-                target.isPerson -> NeonCyan
-                else -> AegisTeal
+            // Draw tight anatomical torso polygon (never a sloppy background box!)
+            if (target.torsoPolygon.size >= 3) {
+                val polyPath = Path().apply {
+                    val first = target.torsoPolygon.first()
+                    moveTo(first.x * w, first.y * h)
+                    for (i in 1 until target.torsoPolygon.size) {
+                        val pt = target.torsoPolygon[i]
+                        lineTo(pt.x * w, pt.y * h)
+                    }
+                    close()
+                }
+                val torsoColor = if (bodyAimed) HazardAmber else NeonCyan
+                drawPath(
+                    path = polyPath,
+                    color = torsoColor.copy(alpha = if (bodyAimed) 0.24f else 0.11f)
+                )
+                drawPath(
+                    path = polyPath,
+                    color = torsoColor.copy(alpha = if (bodyAimed) 0.92f else 0.62f),
+                    style = Stroke(width = (if (bodyAimed) 2.5.dp else 1.5.dp).toPx())
+                )
             }
-            drawCornerBrackets(
-                left = fullLeft,
-                top = fullTop,
-                right = fullRight,
-                bottom = fullBottom,
-                color = outerColor,
-                strokeWidth = (if (headAimed || bodyAimed) 3.dp else 2.dp).toPx(),
-                cornerLen = 20.dp.toPx()
-            )
 
-            drawRect(
-                color = (if (bodyAimed) HazardAmber else ElectricBlue).copy(alpha = if (bodyAimed) 0.18f else 0.08f),
-                topLeft = Offset(body.left * w, body.top * h),
-                size = Size(body.width * w, body.height * h)
-            )
-            drawRect(
-                color = (if (bodyAimed) HazardAmber else NeonCyan).copy(alpha = 0.48f),
-                topLeft = Offset(body.left * w, body.top * h),
-                size = Size(body.width * w, body.height * h),
-                style = Stroke(width = 1.2.dp.toPx())
-            )
-
+            // Draw tight circular HEADSHOT target ring matching containsHead()
             if (head != null) {
                 val hcx = head.centerX * w
                 val hcy = head.centerY * h
-                val hr = (maxOf(head.width * w, head.height * h) * 0.56f).coerceIn(18.dp.toPx(), 78.dp.toPx())
+                val hr = (maxOf(head.width * w, head.height * h) * 0.52f).coerceIn(16.dp.toPx(), 72.dp.toPx())
                 val headColor = if (headAimed) HazardAmber else EliminationCrimson
 
                 drawCircle(
-                    color = headColor.copy(alpha = if (headAimed) 0.28f else 0.14f),
+                    color = headColor.copy(alpha = if (headAimed) 0.30f else 0.14f),
                     radius = hr,
                     center = Offset(hcx, hcy)
                 )
@@ -135,20 +125,22 @@ fun WorldDetectionOverlay(
                     center = Offset(hcx, hcy),
                     style = Stroke(width = (if (headAimed) 3.dp else 2.dp).toPx())
                 )
-                drawLine(headColor, Offset(hcx - hr - 8.dp.toPx(), hcy), Offset(hcx - hr + 6.dp.toPx(), hcy), 2.dp.toPx())
-                drawLine(headColor, Offset(hcx + hr - 6.dp.toPx(), hcy), Offset(hcx + hr + 8.dp.toPx(), hcy), 2.dp.toPx())
-                drawLine(headColor, Offset(hcx, hcy - hr - 8.dp.toPx()), Offset(hcx, hcy - hr + 6.dp.toPx()), 2.dp.toPx())
-                drawLine(headColor, Offset(hcx, hcy + hr - 6.dp.toPx()), Offset(hcx, hcy + hr + 8.dp.toPx()), 2.dp.toPx())
+                drawLine(headColor, Offset(hcx - hr - 7.dp.toPx(), hcy), Offset(hcx - hr + 5.dp.toPx(), hcy), 2.dp.toPx())
+                drawLine(headColor, Offset(hcx + hr - 5.dp.toPx(), hcy), Offset(hcx + hr + 7.dp.toPx(), hcy), 2.dp.toPx())
+                drawLine(headColor, Offset(hcx, hcy - hr - 7.dp.toPx()), Offset(hcx, hcy - hr + 5.dp.toPx()), 2.dp.toPx())
+                drawLine(headColor, Offset(hcx, hcy + hr - 5.dp.toPx()), Offset(hcx, hcy + hr + 7.dp.toPx()), 2.dp.toPx())
             }
 
+            // Draw limb/skeleton segments (also valid BODY hit zones)
+            val skelColor = if (bodyAimed) HazardAmber else NeonCyan
             target.skeletonSegments.forEach { (a, b) ->
                 val p1 = Offset(a.x * w, a.y * h)
                 val p2 = Offset(b.x * w, b.y * h)
                 drawLine(
-                    color = NeonCyan.copy(alpha = 0.72f),
+                    color = skelColor.copy(alpha = if (bodyAimed) 0.90f else 0.72f),
                     start = p1,
                     end = p2,
-                    strokeWidth = 2.2.dp.toPx(),
+                    strokeWidth = (if (bodyAimed) 2.8.dp else 2.2.dp).toPx(),
                     cap = StrokeCap.Round
                 )
                 drawCircle(color = IceWhite.copy(alpha = 0.85f), radius = 3.dp.toPx(), center = p1)

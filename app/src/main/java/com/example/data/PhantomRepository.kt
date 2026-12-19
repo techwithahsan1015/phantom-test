@@ -469,7 +469,7 @@ class PhantomRepository(
                 "avatarKey" to AvatarOption.fromKey(profile.avatarKey).key,
                 "ready" to false,
                 "connected" to true,
-                "hp" to 100L,
+                "hp" to 200L,
                 "shield" to 50L,
                 "score" to 0L,
                 "eliminations" to 0L,
@@ -534,7 +534,7 @@ class PhantomRepository(
                     "avatarKey" to AvatarOption.fromKey(profile.avatarKey).key,
                     "ready" to false,
                     "connected" to true,
-                    "hp" to 100L,
+                    "hp" to 200L,
                     "shield" to 50L,
                     "score" to 0L,
                     "eliminations" to 0L,
@@ -642,7 +642,7 @@ class PhantomRepository(
             path = ref.path
             ref.update(
                 mapOf(
-                    "hp" to hp.coerceIn(0, 100).toLong(),
+                    "hp" to hp.coerceIn(0, 200).toLong(),
                     "shield" to shield.coerceIn(0, 50).toLong(),
                     "score" to score.coerceIn(0, 10000).toLong(),
                     "eliminations" to eliminations.coerceIn(0, 100).toLong(),

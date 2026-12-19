@@ -43,7 +43,7 @@ data class VirtualTarget(
     val respawnAtMs: Long = 0L
 ) {
     companion object {
-        const val MAX_HP = 100
+        const val MAX_HP = 200
         const val MAX_SHIELD = 50
         const val DAMAGE_PER_HIT = 20
         const val HEADSHOT_DAMAGE_PER_HIT = 50

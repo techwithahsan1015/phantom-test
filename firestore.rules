@@ -166,7 +166,7 @@ service cloud.firestore {
              isValidAvatarKey(data.avatarKey) &&
              data.ready is bool &&
              data.connected is bool &&
-             data.hp is int && data.hp >= 0 && data.hp <= 100 &&
+             data.hp is int && data.hp >= 0 && data.hp <= 200 &&
              data.shield is int && data.shield >= 0 && data.shield <= 50 &&
              data.score is int && data.score >= 0 && data.score <= 10000 &&
              data.eliminations is int && data.eliminations >= 0 && data.eliminations <= 100 &&
@@ -323,7 +323,7 @@ service cloud.firestore {
                          incoming().userId == request.auth.uid &&
                          incoming().roomCode == roomId &&
                          request.auth.uid in incoming().memberUids &&
-                         incoming().hp == 100 &&
+                         incoming().hp == 200 &&
                          incoming().shield == 50 &&
                          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;

@@ -336,14 +336,24 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
 
     fun handleWorldObjectHit(normX: Float, normY: Float, hit: WorldHitResult) {
         val current = hud
+        val now = System.currentTimeMillis()
         if (current.matchFinished || current.reloading || current.ammo <= 0) return
+        if (now - lastShotTimeMs < BattleHudState.SHOT_COOLDOWN_MS) return
+        lastShotTimeMs = now
+
         val isHead = hit.zone == WorldHitZone.HEAD
         val damage = hit.zone.damage
-        val now = System.currentTimeMillis()
+        val tracer = ProjectileTracer(
+            id = ++tracerSeq,
+            targetNormX = normX,
+            targetNormY = normY,
+            hit = true,
+            createdAtMs = now
+        )
+        audioEngine.playLaserShot()
         if (isHead) audioEngine.playElimination() else audioEngine.playHitConfirm()
 
-        // In LAN mode, locking & shooting a real-world person in front of your camera
-        // sends exact headshot (50) / body (20) hit damage to the active remote opponent!
+        // In LAN mode, hitting a verified real-world human body sends exact headshot (50) / body (20) damage
         if (isLanMatch) {
             val activeRemote = current.targets.firstOrNull { it.isRemotePlayer && !it.eliminated }
             if (activeRemote != null) {
@@ -351,20 +361,53 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
             }
         }
         hud = current.copy(
-            damageDealt = current.damageDealt + damage,
+            ammo = (current.ammo - 1).coerceAtLeast(0),
+            shotsFired = current.shotsFired + 1,
             shotsHit = current.shotsHit + 1,
+            damageDealt = current.damageDealt + damage,
+            cooldownFraction = 1f,
+            tracers = (current.tracers + tracer).takeLast(10),
             hitMarkerAlpha = 1f,
             hitMarkerWasElimination = isHead,
             feedBanner = BattleFeedBanner(
                 id = ++bannerSeq,
                 text = if (isHead) {
-                    "HEADSHOT -$damage (${hit.target.label})"
+                    "HEADSHOT -$damage (PLAYER)"
                 } else {
-                    "BODY HIT -$damage (${hit.target.label})"
+                    "BODY HIT -$damage (PLAYER)"
                 },
                 isCritical = isHead,
                 createdAtMs = now
             )
+        )
+    }
+
+    fun consumeAmmoOnMiss(normX: Float, normY: Float) {
+        val current = hud
+        val now = System.currentTimeMillis()
+        if (current.matchFinished || current.reloading) return
+        if (now - lastShotTimeMs < BattleHudState.SHOT_COOLDOWN_MS) return
+        if (current.ammo <= 0) {
+            audioEngine.playEmptyClick()
+            reloadStartMs = now
+            audioEngine.playReload()
+            hud = current.copy(reloading = true, reloadProgress = 0f)
+            return
+        }
+        lastShotTimeMs = now
+        val tracer = ProjectileTracer(
+            id = ++tracerSeq,
+            targetNormX = normX,
+            targetNormY = normY,
+            hit = false,
+            createdAtMs = now
+        )
+        audioEngine.playLaserShot()
+        hud = current.copy(
+            ammo = current.ammo - 1,
+            shotsFired = current.shotsFired + 1,
+            cooldownFraction = 1f,
+            tracers = (current.tracers + tracer).takeLast(10)
         )
     }
 
@@ -524,7 +567,9 @@ fun OfflinePracticeShell(onExitOffline: () -> Unit) {
                 }
             },
             onMatchComplete = { step = OfflineStep.RESULT },
-            onWorldHit = { nx, ny, hit -> handleWorldObjectHit(nx, ny, hit) }
+            onWorldHit = { nx, ny, hit -> handleWorldObjectHit(nx, ny, hit) },
+            strictHumanOnly = isLanMatch && hud.cameraActive,
+            onMissShot = { nx, ny -> consumeAmmoOnMiss(nx, ny) }
         )
 
         OfflineStep.RESULT -> MatchResultScreen(

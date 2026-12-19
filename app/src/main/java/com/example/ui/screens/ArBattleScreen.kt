@@ -118,7 +118,9 @@ fun ArBattleScreen(
     onReload: () -> Unit,
     onExitBattle: () -> Unit,
     onMatchComplete: () -> Unit,
-    onWorldHit: (normX: Float, normY: Float, hit: WorldHitResult) -> Unit = { _, _, _ -> }
+    onWorldHit: (normX: Float, normY: Float, hit: WorldHitResult) -> Unit = { _, _, _ -> },
+    strictHumanOnly: Boolean = false,
+    onMissShot: (normX: Float, normY: Float) -> Unit = { _, _ -> }
 ) {
     BackHandler(onBack = onExitBattle)
     val context = LocalContext.current
@@ -181,10 +183,11 @@ fun ArBattleScreen(
             localImpactPoint = Offset(nx, ny) to now
         }
 
-        // Check real-world camera-detected person/object zones first (HEADSHOT 50 vs BODY 20)
+        // Strict human-only ML Kit Pose hit classification (zero background object hits)
         val worldHit = if (hud.cameraActive) {
             LiveVisionDetector.classifyHit(localWorldTargets, nx, ny)
         } else null
+
         if (worldHit != null && !hud.reloading && hud.ammo > 0) {
             onWorldHit(nx, ny, worldHit)
             val isHead = worldHit.zone == WorldHitZone.HEAD
@@ -203,11 +206,23 @@ fun ArBattleScreen(
                     if (isHead) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
                 )
             }
+            return
         }
 
-        // Also run normal virtual/LAN target firing logic
+        // In live camera multiplayer mode, firing anywhere off the detected human body is a strict MISS
+        if (strictHumanOnly) {
+            if (!hud.reloading && hud.ammo > 0) {
+                onMissShot(nx, ny)
+                if (hapticsEnabled) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+            return
+        }
+
+        // Solo Practice / non-camera mode: run virtual target hit logic
         val virtualHit = onFire(nx, ny)
-        if (virtualHit && worldHit == null) {
+        if (virtualHit) {
             val isHeadVirtual = hud.targets.any { t ->
                 !t.eliminated && ny <= t.normY - 0.025f &&
                     kotlin.math.abs(nx - t.normX) <= 0.12f
@@ -227,7 +242,7 @@ fun ArBattleScreen(
                     if (isHeadVirtual) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
                 )
             }
-        } else if (!virtualHit && worldHit == null && hapticsEnabled) {
+        } else if (hapticsEnabled) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
@@ -334,8 +349,9 @@ fun ArBattleScreen(
                     )
                 }
 
-                // Draw Virtual Opponents / Targets
-                hud.targets.filter { !it.eliminated }.forEach { target ->
+                // Draw Virtual Opponents / Targets (hidden during strict live-camera human-body combat)
+                if (!strictHumanOnly) {
+                    hud.targets.filter { !it.eliminated }.forEach { target ->
                     val cx = target.normX * w
                     val cy = target.normY * h
                     val r = (30.dp.toPx() * targetScale * (if (hud.aimDownSights) 1.15f else 1f))
@@ -389,11 +405,12 @@ fun ArBattleScreen(
                         size = Size(barW * shFrac, 4.dp.toPx())
                     )
                     val hpFrac = (target.hp.toFloat() / VirtualTarget.MAX_HP).coerceIn(0f, 1f)
-                    drawRect(
-                        color = if (hpFrac > 0.4f) EliminationCrimson else HazardAmber,
-                        topLeft = Offset(barLeft, hpTop),
-                        size = Size(barW * hpFrac, 6.dp.toPx())
-                    )
+                        drawRect(
+                            color = if (hpFrac > 0.4f) EliminationCrimson else HazardAmber,
+                            topLeft = Offset(barLeft, hpTop),
+                            size = Size(barW * hpFrac, 6.dp.toPx())
+                        )
+                    }
                 }
 
                 // Draw Dynamic Aiming Reticle / Crosshair
@@ -429,45 +446,66 @@ fun ArBattleScreen(
             }
 
             // Target Callsign Labels positioned in sync with Canvas targets
-            hud.targets.filter { !it.eliminated }.forEach { target ->
-                val xDp = maxWidth * target.normX
-                val yDp = maxHeight * target.normY
-                Text(
-                    text = "${target.callsign} · ${target.distanceMeters.toInt()}m",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = IceWhite,
-                    modifier = Modifier
-                        .padding(
-                            start = (xDp - 52.dp).coerceAtLeast(4.dp),
-                            top = (yDp + 34.dp * targetScale).coerceAtLeast(40.dp)
-                        )
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(AbyssVoid.copy(alpha = 0.7f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (!strictHumanOnly) {
+                hud.targets.filter { !it.eliminated }.forEach { target ->
+                    val xDp = maxWidth * target.normX
+                    val yDp = maxHeight * target.normY
+                    Text(
+                        text = "${target.callsign} · ${target.distanceMeters.toInt()}m",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = IceWhite,
+                        modifier = Modifier
+                            .padding(
+                                start = (xDp - 52.dp).coerceAtLeast(4.dp),
+                                top = (yDp + 34.dp * targetScale).coerceAtLeast(40.dp)
+                            )
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(AbyssVoid.copy(alpha = 0.7f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            // Real-world detected object/person HEAD & BODY labels
+            // Real-world detected human body HEAD & BODY lock label
             if (hud.cameraActive) {
-                localWorldTargets.forEach { wt ->
+                localWorldTargets.filter { it.isPerson }.forEach { wt ->
                     val topY = (wt.headRect?.top ?: wt.bodyRect.top)
                     val xDp = maxWidth * wt.bodyRect.centerX
                     val yDp = maxHeight * topY
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = AbyssVoid.copy(alpha = 0.82f),
-                        border = BorderStroke(1.dp, if (wt.isPerson) EliminationCrimson else AegisTeal),
+                        border = BorderStroke(1.dp, EliminationCrimson),
                         modifier = Modifier.padding(
-                            start = (xDp - 56.dp).coerceAtLeast(6.dp),
+                            start = (xDp - 66.dp).coerceAtLeast(6.dp),
                             top = (yDp - 24.dp).coerceAtLeast(52.dp)
                         )
                     ) {
                         Text(
-                            text = if (wt.isPerson) "HEAD 50 · BODY 20" else "${wt.label} · TOP 50",
+                            text = "PLAYER LOCKED · HEAD 50 · BODY 20",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (wt.isPerson) HazardAmber else AegisTeal,
+                            color = HazardAmber,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (strictHumanOnly && localWorldTargets.none { it.isPerson }) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = AbyssVoid.copy(alpha = 0.74f),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 68.dp)
+                    ) {
+                        Text(
+                            text = "SCAN PLAYER BODY TO LOCK · OBJECTS IGNORED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonCyan,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -754,15 +792,15 @@ fun ArBattleScreen(
                                     Text("HP", style = MaterialTheme.typography.labelSmall, color = SteelSlate)
                                 }
                                 Text(
-                                    text = "${hud.playerHp}/100",
+                                    text = "${hud.playerHp}/${VirtualTarget.MAX_HP}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (hud.playerHp <= 25) EliminationCrimson else IceWhite
+                                    color = if (hud.playerHp <= VirtualTarget.MAX_HP / 4) EliminationCrimson else IceWhite
                                 )
                             }
                             Spacer(modifier = Modifier.height(3.dp))
                             LinearProgressIndicator(
-                                progress = { (hud.playerHp / 100f).coerceIn(0f, 1f) },
-                                color = if (hud.playerHp <= 25) EliminationCrimson else NeonCyan,
+                                progress = { (hud.playerHp.toFloat() / VirtualTarget.MAX_HP).coerceIn(0f, 1f) },
+                                color = if (hud.playerHp <= VirtualTarget.MAX_HP / 4) EliminationCrimson else NeonCyan,
                                 trackColor = GlassPanel,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -997,15 +1035,15 @@ fun ArBattleScreen(
                                     Text("HP", style = MaterialTheme.typography.labelSmall, color = SteelSlate)
                                 }
                                 Text(
-                                    text = "${hud.playerHp}/100",
+                                    text = "${hud.playerHp}/${VirtualTarget.MAX_HP}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (hud.playerHp <= 25) EliminationCrimson else IceWhite
+                                    color = if (hud.playerHp <= VirtualTarget.MAX_HP / 4) EliminationCrimson else IceWhite
                                 )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             LinearProgressIndicator(
-                                progress = { (hud.playerHp / 100f).coerceIn(0f, 1f) },
-                                color = if (hud.playerHp <= 25) EliminationCrimson else NeonCyan,
+                                progress = { (hud.playerHp.toFloat() / VirtualTarget.MAX_HP).coerceIn(0f, 1f) },
+                                color = if (hud.playerHp <= VirtualTarget.MAX_HP / 4) EliminationCrimson else NeonCyan,
                                 trackColor = GlassPanel,
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -183,7 +183,7 @@ data class RoomPlayer(
     val avatarKey: String = "phantom",
     val ready: Boolean = false,
     val connected: Boolean = true,
-    val hp: Long = 100L,
+    val hp: Long = 200L,
     val shield: Long = 50L,
     val score: Long = 0L,
     val eliminations: Long = 0L,
